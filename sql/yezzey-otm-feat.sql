@@ -74,7 +74,7 @@ SELECT count(), sum(external_bytes) FROM yezzey_offload_relation_status('yezzey_
 SELECT count(), sum(external_bytes) FROM yezzey_offload_relation_status_per_filesegment('yezzey_otm_regaoty_2');
 SELECT count(), sum(external_bytes) FROM yezzey_relation_describe_external_storage_structure('yezzey_otm_regaoty_2');
 
-select reloid::regclass, origin_tablespace_name from yezzey.offload_tablespace_map order by reloid::regclass::text;
+SELECT count(*) FROM yezzey.offload_tablespace_map;
 
 SELECT yezzey_load_relation('yezzey_otm_regaoty_1');
 

@@ -54,9 +54,6 @@ BEGIN
         RETURN;
     END IF;
 
-    PERFORM yezzey_define_relation_offload_policy_internal_prepare(v_reloid);
-    PERFORM yezzey_define_relation_offload_policy_internal_prepare_master(v_reloid);
-
     PERFORM yezzey_define_relation_offload_policy_internal_seg(v_reloid);
     PERFORM yezzey_define_relation_offload_policy_internal(v_reloid);
 
@@ -64,3 +61,6 @@ BEGIN
 END;
 $$
 LANGUAGE PLPGSQL;
+
+DROP FUNCTION yezzey_define_relation_offload_policy_internal_prepare_master(OID);
+DROP FUNCTION yezzey_define_relation_offload_policy_internal_prepare(OID);

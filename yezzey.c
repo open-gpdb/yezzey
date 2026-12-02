@@ -158,7 +158,7 @@ Datum yezzey_define_relation_offload_policy_internal(PG_FUNCTION_ARGS) {
 }
 
 Datum yezzey_define_relation_offload_policy_internal_prepare(PG_FUNCTION_ARGS) {
-  (void)YezzeyDefineOffloadPolicyPrepare(PG_GETARG_OID(0));
+  /* Older SQL extension versions still call this entry point. */
   PG_RETURN_VOID();
 }
 
@@ -1290,9 +1290,15 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
   switch (nodeTag(parsetree)) {
   case T_CreateStmt: {
     CreateStmt *stmt = (CreateStmt *)parsetree;
-    if ((stmt->tablespacename != NULL &&
-         strcmp(stmt->tablespacename, YEZZEYTABLESPACE_NAME) == 0) ||
-        yezzey_create_requests_offload(stmt->options)) {
+    if (stmt->tablespacename != NULL &&
+        strcmp(stmt->tablespacename, YEZZEYTABLESPACE_NAME) == 0)
+      ereport(ERROR,
+              (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+               errmsg("creating tables in the Yezzey virtual tablespace is no "
+                      "longer supported"),
+               errhint("Use WITH (offloaded=true) for append-only tables.")));
+
+    if (yezzey_create_requests_offload(stmt->options)) {
       Oid existing = InvalidOid;
       if (stmt->if_not_exists)
         RangeVarGetAndCheckCreationNamespace(stmt->relation, NoLock, &existing);

@@ -37,9 +37,6 @@ std::string YezzeyGetRelationOriginTablespace(const char *nspname,
                                               const char *relname,
                                               Oid i_reloid);
 
-void YezzeyRegisterRelationOriginTablespace(Oid i_reloid, Oid i_reltablespace);
-
-void YezzeyRegisterRelationOriginTablespaceName(Oid i_reloid, Name i_spcname);
 #endif
 
 EXTERNC void YezzeyCopyOTM(const RangeVar *rv, Oid sourceRelationOid);
