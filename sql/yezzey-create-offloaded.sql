@@ -1,9 +1,9 @@
 -- This test does not pass on the lastest version
 CREATE EXTENSION yezzey VERSION '1.0';
 
-create table regao_tt_alr_off (i int) with (appendonly=true) DISTRIBUTED BY (i);
+CREATE TABLE regao_ctas_off WITH (appendonly=true, offloaded=true) AS SELECT 1 AS i WITH NO DATA;
 
-SELECT yezzey_define_offload_policy('regao_tt_alr_off');
+create table regao_tt_alr_off (i int) with (appendonly=true, offloaded=true) DISTRIBUTED BY (i);
 
 INSERT INTO regao_tt_alr_off SELECT generate_series(1,10010);
 SELECT count(1) FROM regao_tt_alr_off;
