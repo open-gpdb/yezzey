@@ -10,12 +10,6 @@
 #define EXTERNC
 #endif
 
-/* Keep existing offloaded tables usable until the legacy format is retired. */
-static inline bool YezzeyRelationIsOffloaded(Relation rel) {
-  return rel->rd_node.spcNode == YEZZEYTABLESPACE_OID ||
-         RelationIsOffloaded(rel);
-}
-
 EXTERNC void YezzeyATExecSetTableSpace(Relation aorel, Oid reloid,
                                        Oid desttablespace_oid,
                                        Oid new_relfilenode);

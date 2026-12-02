@@ -208,12 +208,6 @@ SELECT count(), sum(external_bytes) FROM yezzey_relation_describe_external_stora
      9 | 7208176
 (1 row)
 
-SELECT count(*) FROM yezzey.offload_tablespace_map;
- count 
--------
-     0
-(1 row)
-
 SELECT yezzey_load_relation('yezzey_otm_regaoty_1');
                  yezzey_load_relation                  
 -------------------------------------------------------

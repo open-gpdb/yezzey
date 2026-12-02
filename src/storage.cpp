@@ -1,5 +1,4 @@
 #include "storage.h"
-#include "offload_tablespace_map.h"
 #include "util.h"
 
 #include <exception>
@@ -295,11 +294,8 @@ static std::shared_ptr<IOadv>
 makeIOadvForOriginRelation(Relation rel, const std::string &nspname,
                            int segno) {
   const auto rnode = rel->rd_node;
-  Oid origin = rnode.spcNode;
-  if (origin == YEZZEYTABLESPACE_OID)
-    origin = YezzeyGetRelationOriginTablespaceOid(
-        nspname.c_str(), RelationGetRelationName(rel), RelationGetRelid(rel));
-  const auto coords = relnodeCoord(origin, rnode.dbNode, rnode.relNode, segno);
+  const auto coords =
+      relnodeCoord(rnode.spcNode, rnode.dbNode, rnode.relNode, segno);
 
   return std::make_shared<IOadv>(
       nspname, std::string(RelationGetRelationName(rel)),
@@ -346,12 +342,6 @@ int statRelationSpaceUsage(Relation aorel, int segno, int64 modcount,
   ReleaseSysCache(tp);
 
   const auto ioadv = makeIOadvForOriginRelation(aorel, nspname, segno);
-  auto local_rnode = rnode;
-  /*
-   * Replace YEZZEYTABLESPACE_OID, if present, with the origin tablespace
-   * that contains the local AO file.
-   */
-  local_rnode.spcNode = ioadv->coords_.spcNode;
   const auto virtual_sz = yezzey_relation_metadata_size(ioadv);
   if (virtual_sz == -1)
     elog(ERROR, "yezzey: failed to stat size of relation %s",
@@ -360,11 +350,11 @@ int statRelationSpaceUsage(Relation aorel, int segno, int64 modcount,
   *external_bytes = virtual_sz;
 
   /* No local storage cache logic for now */
-  char *local_path = getlocalpath(local_rnode, segno);
+  char *local_path = getlocalpath(rnode, segno);
 
   *local_bytes = 0;
 
-  if (!YezzeyRelationIsOffloaded(aorel)) {
+  if (!RelationIsOffloaded(aorel)) {
 
     const auto f =
         PathNameOpenFile((FileName)local_path, O_RDONLY | PG_BINARY, S_IRUSR);
@@ -402,12 +392,6 @@ int statRelationChunksSpaceUsage(Relation aorel, size_t *local_bytes,
   ReleaseSysCache(tp);
 
   const auto ioadv = makeIOadvForOriginRelation(aorel, nspname, 0);
-  auto local_rnode = rnode;
-  /*
-   * Replace YEZZEYTABLESPACE_OID, if present, with the origin tablespace
-   * that contains the local AO file.
-   */
-  local_rnode.spcNode = ioadv->coords_.spcNode;
 
   auto lister = YProxyLister(ioadv, GpIdentity.segindex);
 
@@ -425,10 +409,10 @@ int statRelationChunksSpaceUsage(Relation aorel, size_t *local_bytes,
   }
 
   /* No local storage cache logic for now */
-  char *local_path = getlocalpath(local_rnode, 0);
+  char *local_path = getlocalpath(rnode, 0);
   *local_bytes = 0;
 
-  if (!YezzeyRelationIsOffloaded(aorel)) {
+  if (!RelationIsOffloaded(aorel)) {
 
     const auto f =
         PathNameOpenFile((FileName)local_path, O_RDONLY | PG_BINARY, S_IRUSR);

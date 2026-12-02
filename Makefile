@@ -22,7 +22,6 @@ OBJS = \
 	src/url.o \
 	src/io.o \
 	src/io_adv.o \
-	src/offload_tablespace_map.o \
 	src/offload_policy.o \
 	src/offload.o \
 	src/virtual_tablespace.o \
@@ -51,7 +50,8 @@ DATA = yezzey--1.0.sql yezzey--1.8.8.sql \
 		 yezzey--1.8.6--1.8.7.sql \
 		 yezzey--1.8.7--1.8.8.sql \
 		 yezzey--1.8.8--1.8.11.sql \
-		 yezzey--1.8.11--1.8.12.sql
+		 yezzey--1.8.11--1.8.12.sql \
+		 yezzey--1.8.12--1.8.13.sql
 
 PGFILEDESC = "yezzey - external storage tables offloading extension"
 

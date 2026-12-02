@@ -1,7 +1,6 @@
 
 
 #include "proxy.h"
-#include "offload_tablespace_map.h"
 
 #include "meta.h"
 #include "unordered_map"
@@ -200,12 +199,7 @@ static File yezzey_AORelOpenSegFile_internal(Oid reloid, const char *nspname,
       yfd.filepath = std::string(fileName);
       bool offloaded = false;
 
-#define GPDB6YEZZEYPREF "yezzey"
-#define GPDB7YEZZEYPREF "pg_tblspc/8555/"
-
-      if (check_is_offloaded(reloid) ||
-          strncmp(GPDB6YEZZEYPREF, fileName, strlen(GPDB6YEZZEYPREF)) == 0 ||
-          strncmp(GPDB7YEZZEYPREF, fileName, strlen(GPDB7YEZZEYPREF)) == 0) {
+      if (check_is_offloaded(reloid)) {
         offloaded = true;
         if (relname == NULL || nspname == NULL) {
           /* Should be possible only in recovery */
@@ -235,10 +229,7 @@ static File yezzey_AORelOpenSegFile_internal(Oid reloid, const char *nspname,
         yfd.y_vfd = YEZZEY_OFFLOADED_FD;
         if (!RecoveryInProgress()) {
           Oid spcNode = get_rel_tablespace(reloid);
-          if (spcNode == YEZZEYTABLESPACE_OID)
-            spcNode = YezzeyGetRelationOriginTablespaceOid(
-                yfd.nspname.c_str(), yfd.relname.c_str(), reloid);
-          else if (!OidIsValid(spcNode))
+          if (!OidIsValid(spcNode))
             spcNode = MyDatabaseTableSpace;
 
           auto ioadv = std::make_shared<IOadv>(
