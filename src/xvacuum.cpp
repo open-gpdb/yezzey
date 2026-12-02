@@ -116,10 +116,12 @@ void yezzey_vacuum_garbage_relation_internal(Relation aorel, int segindx,
     auto nsptup = (Form_pg_namespace)GETSTRUCT(tp);
     auto nspname = std::string(NameStr(nsptup->nspname));
 
-    auto spcNode = resolveTablespaceOidByName(
-        YezzeyGetRelationOriginTablespace(NULL, NULL, RelationGetRelid(aorel)));
-
-    relnodeCoord coords{spcNode, rnode.dbNode, rnode.relNode, segindx};
+    Oid origin = rnode.spcNode;
+    if (origin == YEZZEYTABLESPACE_OID)
+      origin = YezzeyGetRelationOriginTablespaceOid(
+          nspname.c_str(), RelationGetRelationName(aorel),
+          RelationGetRelid(aorel));
+    relnodeCoord coords{origin, rnode.dbNode, rnode.relNode, segindx};
     relnodeCoord coords_old{DEFAULTTABLESPACE_OID, rnode.dbNode, rnode.relNode,
                             segindx};
     ReleaseSysCache(tp);
