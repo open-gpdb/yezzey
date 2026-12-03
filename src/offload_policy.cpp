@@ -288,7 +288,8 @@ void YezzeyDefineOffloadPolicy(Oid reloid) {
   }
 
   /* change relation tablespace */
-  (void)YezzeyATExecSetTableSpace(aorel, reloid, YEZZEYTABLESPACE_OID);
+  (void)YezzeyATExecSetTableSpace(aorel, reloid, YEZZEYTABLESPACE_OID,
+                                  InvalidOid);
 
   /*
    * OK, add the dependency.

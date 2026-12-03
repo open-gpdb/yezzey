@@ -26,7 +26,7 @@ INSERT INTO yezzey_otm_regaoty_2 VALUES (1111, repeat('a', 2323323));
 
 SELECT * FROM yezzey_define_offload_policy('yezzey_otm_regaoty_1');
 
-SELECT reltablespace FROM pg_class where oid = 'yezzey_otm_regaoty_1'::regclass::oid;
+SELECT reloptions FROM pg_class where oid = 'yezzey_otm_regaoty_1'::regclass::oid;
 
 SELECT count(1) FROM yezzey_dump_virtual_index('yezzey_otm_regaoty_1');
 
@@ -51,7 +51,7 @@ SELECT count(), sum(external_bytes) FROM yezzey_relation_describe_external_stora
 
 SELECT * FROM yezzey_define_offload_policy('yezzey_otm_regaoty_2');
 
-SELECT reltablespace FROM pg_class where oid = 'yezzey_otm_regaoty_2'::regclass::oid;
+SELECT reloptions FROM pg_class where oid = 'yezzey_otm_regaoty_2'::regclass::oid;
 
 SELECT count(1) FROM yezzey_dump_virtual_index('yezzey_otm_regaoty_2');
 
