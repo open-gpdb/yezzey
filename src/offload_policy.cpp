@@ -7,8 +7,6 @@
 #include "yezzey_heap_api.h"
 #include "yezzey_meta.h"
 
-#include "offload_tablespace_map.h"
-
 /*
 
 CREATE TABLE yezzey.offload_metadata(
@@ -214,14 +212,6 @@ bool YezzeySetRelationExpiritySeg(Oid i_reloid, int i_relpolicy,
   return true;
 }
 
-void YezzeyDefineOffloadPolicyPrepare(Oid reloid) {
-  auto aorel = relation_open(reloid, AccessExclusiveLock);
-
-  YezzeyRegisterRelationOriginTablespace(reloid, aorel->rd_node.spcNode);
-
-  relation_close(aorel, NoLock);
-}
-
 /*
  * YezzeyDefineOffloadPolicy:
  * do all the work for relation offloading:
@@ -288,7 +278,8 @@ void YezzeyDefineOffloadPolicy(Oid reloid) {
   }
 
   /* change relation tablespace */
-  (void)YezzeyATExecSetTableSpace(aorel, reloid, YEZZEYTABLESPACE_OID);
+  (void)YezzeyATExecSetTableSpace(aorel, reloid, YEZZEYTABLESPACE_OID,
+                                  InvalidOid);
 
   /*
    * OK, add the dependency.

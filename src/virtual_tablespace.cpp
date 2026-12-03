@@ -5,13 +5,16 @@
 
 #include "virtual_tablespace.h"
 #include "yezzey_meta.h"
-
+extern "C" {
+#include "access/reloptions.h"
+#include "nodes/makefuncs.h"
+}
 /*
  * Execute ALTER TABLE SET TABLESPACE for cases where there is no tuple
  * rewriting to be done, so we just want to copy the data as fast as possible.
  */
 void YezzeyATExecSetTableSpace(Relation aorel, Oid reloid,
-                               Oid desttablespace_oid) {
+                               Oid desttablespace_oid, Oid new_relfilenode) {
   /*
    * Need lock here in case we are recursing to toast table or index
    */
@@ -35,63 +38,50 @@ void YezzeyATExecSetTableSpace(Relation aorel, Oid reloid,
 
   /* We do not take care of TOAST relations here */
 
-  /* Get a modifiable copy of the relation's pg_class row */
   auto pg_class = heap_open(RelationRelationId, RowExclusiveLock);
-
-  auto tuple = SearchSysCacheCopy1(RELOID, ObjectIdGetDatum(reloid));
+  auto tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(reloid));
   if (!HeapTupleIsValid(tuple))
     elog(ERROR, "cache lookup failed for relation %u", reloid);
 
-  auto rd_rel = (Form_pg_class)GETSTRUCT(tuple);
+  const bool offloading = desttablespace_oid == YEZZEYTABLESPACE_OID;
+  bool isnull;
+  Datum options =
+      SysCacheGetAttr(RELOID, tuple, Anum_pg_class_reloptions, &isnull);
+  List *defs = list_make1(makeDefElem(pstrdup("offloaded"), NULL));
+  Datum newOptions = transformRelOptions(isnull ? (Datum)0 : options, defs,
+                                         NULL, NULL, false, !offloading);
 
-  /*
-   * Since we copy the file directly without looking at the shared buffers,
-   * we'd better first flush out any pages of the source relation that are
-   * in shared buffers.  We assume no new changes will be made while we are
-   * holding exclusive lock on the rel.
-   */
-  FlushRelationBuffers(aorel);
+  Datum values[Natts_pg_class] = {};
+  bool nulls[Natts_pg_class] = {};
+  bool replace[Natts_pg_class] = {};
+  values[Anum_pg_class_reloptions - 1] = newOptions;
+  nulls[Anum_pg_class_reloptions - 1] = newOptions == (Datum)0;
+  replace[Anum_pg_class_reloptions - 1] = true;
 
-  /*
-   * Relfilenodes are not unique in databases across tablespaces, so we need
-   * to allocate a new one in the new tablespace.
-   */
-  /* Open old and new relation */
-  /*
-   * Create and copy all forks of the relation, and schedule unlinking of
-   * old physical files.
-   *
-   * NOTE: any conflict in relfilenode value will be caught in
-   * RelationCreateStorage().
-   */
-  /* data already copied */
-  /*
-   * Append-only tables now include init forks for unlogged tables, so we copy
-   * over all forks. AO tables, so far, do not have visimap or fsm forks.
-   */
-
-  /* drop old relation, and close new one */
-  if (desttablespace_oid == YEZZEYTABLESPACE_OID)
+  if (offloading) {
+    FlushRelationBuffers(aorel);
     RelationDropStorage(aorel);
-
-  /* update the pg_class row */
-  if (desttablespace_oid != YEZZEYTABLESPACE_OID) {
-    rd_rel->relfilenode = GetNewRelFileNode(desttablespace_oid, NULL,
-                                            aorel->rd_rel->relpersistence);
+  } else {
+    values[Anum_pg_class_relfilenode - 1] = ObjectIdGetDatum(new_relfilenode);
+    replace[Anum_pg_class_relfilenode - 1] = true;
+    Oid catalogTablespace = desttablespace_oid == MyDatabaseTableSpace
+                                ? InvalidOid
+                                : desttablespace_oid;
+    values[Anum_pg_class_reltablespace - 1] =
+        ObjectIdGetDatum(catalogTablespace);
+    replace[Anum_pg_class_reltablespace - 1] = true;
   }
 
-  rd_rel->reltablespace = desttablespace_oid;
-
-  simple_heap_update(pg_class, &tuple->t_self, tuple);
-  CatalogUpdateIndexes(pg_class, tuple);
-
-  InvokeObjectPostAlterHook(RelationRelationId, RelationGetRelid(aorel), 0);
-
-  heap_freetuple(tuple);
+  HeapTuple newtuple = heap_modify_tuple(tuple, RelationGetDescr(pg_class),
+                                         values, nulls, replace);
+  simple_heap_update(pg_class, &newtuple->t_self, newtuple);
+  CatalogUpdateIndexes(pg_class, newtuple);
+  InvokeObjectPostAlterHook(RelationRelationId, reloid, 0);
+  heap_freetuple(newtuple);
+  ReleaseSysCache(tuple);
 
   heap_close(pg_class, RowExclusiveLock);
 
-  /* Make sure the reltablespace change is visible */
+  /* Make the new reloptions and relfilenode visible to the caller. */
   CommandCounterIncrement();
-  /* Clean up */
 }
