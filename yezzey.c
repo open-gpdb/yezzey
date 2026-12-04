@@ -44,6 +44,7 @@
 #include "utils/catcache.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
+#include "utils/memutils.h"
 #include "utils/syscache.h"
 
 #include "fmgr.h"
@@ -56,7 +57,6 @@
 #include "binary_upgrade.h"
 #include "offload.h"
 #include "offload_policy.h"
-#include "offload_tablespace_map.h"
 #include "storage.h"
 #include "util.h"
 #include "virtual_index.h"
@@ -73,13 +73,9 @@ int multipart_chunksize = 0;
 
 bool use_gpg_crypto = false;
 
-bool use_otm_feature = false;
-
 /* YPROXY */
 
 char *yproxy_socket = NULL;
-
-Oid runningRewriteSpcOidHint = InvalidOid;
 
 PG_MODULE_MAGIC;
 
@@ -115,7 +111,6 @@ PG_FUNCTION_INFO_V1(yezzey_binary_upgrade_1_8_3_to_1_8_4);
 PG_FUNCTION_INFO_V1(yezzey_delete_obsolete);
 PG_FUNCTION_INFO_V1(yezzey_collect_obsolete);
 
-static ExecutorStart_hook_type prev_ExecutorStart_hook = NULL;
 static object_access_hook_type prev_object_access_hook = NULL;
 static ProcessUtility_hook_type prev_ProcessUtility_hook = NULL;
 
@@ -156,7 +151,7 @@ Datum yezzey_define_relation_offload_policy_internal(PG_FUNCTION_ARGS) {
 }
 
 Datum yezzey_define_relation_offload_policy_internal_prepare(PG_FUNCTION_ARGS) {
-  (void)YezzeyDefineOffloadPolicyPrepare(PG_GETARG_OID(0));
+  /* Older SQL extension versions still call this entry point. */
   PG_RETURN_VOID();
 }
 
@@ -166,6 +161,53 @@ Datum yezzey_define_relation_offload_policy_internal_prepare(PG_FUNCTION_ARGS) {
  */
 Datum yezzey_define_relation_offload_policy_internal_seg(PG_FUNCTION_ARGS) {
   return yezzey_define_relation_offload_policy_internal(fcinfo);
+}
+
+typedef struct YezzeyPendingStorageDrop {
+  RelFileNode node;
+  BackendId backend;
+  SubTransactionId subid;
+  struct YezzeyPendingStorageDrop *next;
+} YezzeyPendingStorageDrop;
+
+/* GPDB exposes only the current subtransaction's pending deletes. */
+static YezzeyPendingStorageDrop *pending_storage_drops = NULL;
+
+static bool yezzey_storage_drop_pending(Relation rel) {
+  for (YezzeyPendingStorageDrop *entry = pending_storage_drops; entry;
+       entry = entry->next) {
+    if (RelFileNodeEquals(entry->node, rel->rd_node) &&
+        entry->backend == rel->rd_backend)
+      return true;
+  }
+  return false;
+}
+
+static void yezzey_storage_drop_xact(XactEvent event, void *arg) {
+  if (event == XACT_EVENT_COMMIT || event == XACT_EVENT_ABORT ||
+      event == XACT_EVENT_PREPARE)
+    pending_storage_drops = NULL;
+}
+
+static void yezzey_storage_drop_subxact(SubXactEvent event,
+                                        SubTransactionId subid,
+                                        SubTransactionId parent, void *arg) {
+  if (event != SUBXACT_EVENT_COMMIT_SUB && event != SUBXACT_EVENT_ABORT_SUB)
+    return;
+
+  YezzeyPendingStorageDrop **link = &pending_storage_drops;
+  while (*link) {
+    YezzeyPendingStorageDrop *entry = *link;
+    if (entry->subid == subid) {
+      if (event == SUBXACT_EVENT_ABORT_SUB) {
+        *link = entry->next;
+        pfree(entry);
+        continue;
+      }
+      entry->subid = parent;
+    }
+    link = &entry->next;
+  }
 }
 
 /*
@@ -207,17 +249,20 @@ void yezzey_load_relation_internal(Oid reloid) {
   /* acquire snapshot for aoseg table lookup */
   appendOnlyMetaDataSnapshot = SnapshotSelf;
   /*sanity check */
-  if (aorel->rd_node.spcNode != YEZZEYTABLESPACE_OID) {
+  if (!RelationIsOffloaded(aorel)) {
     /* shoulde never happen*/
     elog(ERROR, "attempted to load non-offloaded relation");
   }
 
-  Oid loadSpcOid = YezzeyGetRelationOriginTablespaceOid(
-      get_namespace_name(aorel->rd_rel->relnamespace),
-      RelationGetRelationName(aorel), RelationGetRelid(aorel));
+  Oid loadSpcOid = aorel->rd_node.spcNode;
 
-  /* Perform actual deletion of yezzey virtual index and metadata changes */
-  (void)YezzeyATExecSetTableSpace(aorel, reloid, loadSpcOid);
+  /* The source can still have pending deletions from offloading. */
+  RelFileNode local_node = aorel->rd_node;
+  local_node.spcNode = loadSpcOid;
+  local_node.relNode =
+      GetNewRelFileNode(loadSpcOid, NULL, aorel->rd_rel->relpersistence);
+  RelationCreateStorage(local_node, aorel->rd_rel->relpersistence,
+                        aorel->rd_rel->relstorage);
 
   /* Get information about all the file segments we need to scan */
   if (RelationIsAoRows(aorel)) {
@@ -229,7 +274,7 @@ void yezzey_load_relation_internal(Oid reloid) {
       segno = segfile_array[i]->segno;
       elog(DEBUG1, "yezzey: loading segment no %d", segno);
 
-      loadRelationSegment(aorel, loadSpcOid, origrelfilenode, segno);
+      loadRelationSegment(aorel, local_node, segno);
       /* segment if loaded */
     }
 
@@ -249,7 +294,7 @@ void yezzey_load_relation_internal(Oid reloid) {
         elog(DEBUG1, "yezzey: loading cs segment no %d pseudosegno %d", segno,
              pseudosegno);
 
-        loadRelationSegment(aorel, loadSpcOid, origrelfilenode, pseudosegno);
+        loadRelationSegment(aorel, local_node, pseudosegno);
         /* segment if loaded */
       }
     }
@@ -262,8 +307,10 @@ void yezzey_load_relation_internal(Oid reloid) {
     elog(ERROR, "not an AO/AOCS relation, no action performed");
   }
 
-  /* record that relation on its current reloid is expired */
-  YezzeyFixupVirtualIndex(aorel);
+  /* The offload may already have scheduled this filenode for deletion. */
+  if (!yezzey_storage_drop_pending(aorel))
+    RelationDropStorage(aorel);
+  YezzeyATExecSetTableSpace(aorel, reloid, loadSpcOid, local_node.relNode);
 
   /*
    * Update relation status row in yezzet.offload_metadat
@@ -1177,7 +1224,7 @@ void yezzey_object_access_hook(ObjectAccessType access, Oid classId,
 
   if (access == OAT_DROP && subId == 0) {
     offRel = relation_open(objectId, AccessShareLock);
-    if (offRel->rd_node.spcNode != YEZZEYTABLESPACE_OID) {
+    if (!RelationIsOffloaded(offRel)) {
       relation_close(offRel, AccessShareLock);
       return;
     }
@@ -1212,8 +1259,6 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
   RangeVar *post_alter_offload_rel;
   ListCell *lcmd;
 
-  newTOASTTableSpace = InvalidOid;
-
   post_alter_offload_rel = NULL;
 
   switch (nodeTag(parsetree)) {
@@ -1230,7 +1275,7 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
 
     Relation rel = relation_openrv(stmt->relation, NoLock);
 
-    if (rel->rd_node.spcNode == YEZZEYTABLESPACE_OID) {
+    if (RelationIsOffloaded(rel)) {
       foreach (lcmd, stmt->cmds) {
         AlterTableCmd *cmd = (AlterTableCmd *)lfirst(lcmd);
         if (cmd->subtype == AT_SetTableSpace) {
@@ -1238,9 +1283,6 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
                   (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                    errmsg("altering YEZZEY relation TABLESPACE is forbidden")));
         }
-        newTOASTTableSpace = YezzeyGetRelationOriginTablespaceOid(
-            get_namespace_name(rel->rd_rel->relnamespace),
-            RelationGetRelationName(rel), RelationGetRelid(rel));
       }
     }
 
@@ -1252,8 +1294,7 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
       break;
     }
     Relation rel = relation_openrv(stmt->relation, NoLock);
-    if (stmt->options & VACOPT_YEZZEY &&
-        (rel->rd_node.spcNode == YEZZEYTABLESPACE_OID)) {
+    if (stmt->options & VACOPT_YEZZEY && RelationIsOffloaded(rel)) {
       if (Gp_role == GP_ROLE_EXECUTE) {
         Assert(GpIdentity.segindex != -1);
         yezzey_vacuum_garbage_relation_internal(rel, GpIdentity.segindex, true,
@@ -1266,8 +1307,6 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
     break;
   }
 
-  runningRewriteSpcOidHint = newTOASTTableSpace;
-
   prev_ProcessUtility_hook(parsetree, queryString, context, params, dest,
                            completionTag);
 
@@ -1276,41 +1315,6 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
     Relation rel = relation_openrv(post_alter_offload_rel, NoLock);
     YezzeyDefineOffloadPolicy(RelationGetRelid(rel));
     relation_close(rel, NoLock);
-  }
-
-  /* Reset it */
-  newTOASTTableSpace = InvalidOid;
-  runningRewriteSpcOidHint = InvalidOid;
-}
-
-static void yezzey_ExecuterStartHook(QueryDesc *queryDesc, int eflags) {
-  (void)prev_ExecutorStart_hook(queryDesc, eflags);
-
-  IntoClause *iclause;
-  Oid sourceOid;
-  Oid targOid;
-
-  if (IsA(queryDesc->plannedstmt->planTree, ModifyTable) &&
-      list_length(queryDesc->plannedstmt->relationOids) == 2) {
-
-    targOid = lfirst_oid(queryDesc->plannedstmt->relationOids->head);
-    sourceOid = lfirst_oid(queryDesc->plannedstmt->relationOids->tail);
-
-    YezzeyPreassignOTM(targOid, sourceOid);
-
-  } else if (queryDesc->plannedstmt->intoClause != NULL) {
-    iclause = queryDesc->plannedstmt->intoClause;
-    if (iclause->tableSpaceName &&
-        strcmp(iclause->tableSpaceName, "yezzey(cloud-storage)") == 0) {
-      if (queryDesc->plannedstmt->relationOids->length != 1) {
-        elog(ERROR, "unexpected plan relation size for yezzey alter: %d",
-             queryDesc->plannedstmt->relationOids->length);
-      }
-      sourceOid = lfirst_oid(queryDesc->plannedstmt->relationOids->head);
-      /* so, target relation is yezzey. This should be expand or alter table
-       * reorg; */
-      YezzeyCopyOTM(iclause->rel, sourceOid);
-    }
   }
 }
 
@@ -1337,10 +1341,6 @@ static void yezzey_define_gucs() {
                            &use_gpg_crypto, true, PGC_SUSET, 0, NULL, NULL,
                            NULL);
 
-  DefineCustomBoolVariable("yezzey.use_otm_feature", "use OTM feature", NULL,
-                           &use_otm_feature, false, PGC_POSTMASTER, 0, NULL,
-                           NULL, NULL);
-
   DefineCustomBoolVariable(
       "yezzey.autooffload", "enable auto-offloading worker", NULL,
       &yezzey_autooffload, false, PGC_USERSET, 0, NULL, NULL, NULL);
@@ -1351,7 +1351,18 @@ static void yezzey_define_gucs() {
 }
 
 void yezzey_TrackObjDrop(Relation rel) {
-  if (rel->rd_node.spcNode == YEZZEYTABLESPACE_OID)
+  if ((RelationIsAoRows(rel) || RelationIsAoCols(rel)) &&
+      !yezzey_storage_drop_pending(rel)) {
+    YezzeyPendingStorageDrop *entry =
+        MemoryContextAlloc(TopTransactionContext, sizeof(*entry));
+    entry->node = rel->rd_node;
+    entry->backend = rel->rd_backend;
+    entry->subid = GetCurrentSubTransactionId();
+    entry->next = pending_storage_drops;
+    pending_storage_drops = entry;
+  }
+
+  if (RelationIsOffloaded(rel))
     (void)emptyYezzeyIndex(YezzeyFindAuxIndex(RelationGetRelid(rel)),
                            rel->rd_node.relNode);
 }
@@ -1369,23 +1380,19 @@ void _PG_init(void) {
 
   elog(DEBUG1, "[YEZZEY_SMGR] set hook");
 
-  smgr_hook = smgr_yezzey;
   smgrao_hook = smgrao_yezzey;
-  smgr_init_hook = smgr_init_yezzey;
 
   /* save old hooks  */
   prev_ProcessUtility_hook =
       ProcessUtility_hook ? ProcessUtility_hook : standard_ProcessUtility;
-  prev_ExecutorStart_hook =
-      ExecutorStart_hook ? ExecutorStart_hook : standard_ExecutorStart;
   prev_object_access_hook = object_access_hook;
 
   /* set drop hook  */
   ProcessUtility_hook = yezzey_ProcessUtility_hook;
   object_access_hook = yezzey_object_access_hook;
 
-  ExecutorStart_hook = yezzey_ExecuterStartHook;
-
+  RegisterXactCallback(yezzey_storage_drop_xact, NULL);
+  RegisterSubXactCallback(yezzey_storage_drop_subxact, NULL);
   TrackDropObject_hook = yezzey_TrackObjDrop;
 }
 

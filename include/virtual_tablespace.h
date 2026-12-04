@@ -11,6 +11,7 @@
 #endif
 
 EXTERNC void YezzeyATExecSetTableSpace(Relation aorel, Oid reloid,
-                                       Oid desttablespace_oid);
+                                       Oid desttablespace_oid,
+                                       Oid new_relfilenode);
 
 #endif /* YEZZEY_VIRTUAL_TABLESPACE */
