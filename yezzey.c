@@ -28,6 +28,7 @@
 #include "cdb/cdbvars.h"
 
 /* commands / executor / tcop */
+#include "commands/defrem.h"
 #include "commands/extension.h"
 #include "executor/spi.h"
 #include "tcop/utility.h"
@@ -1205,6 +1206,20 @@ readOnlyTree, ProcessUtilityContext context, ParamListInfo params,
 
 #define YEZZEYTABLESPACE_NAME "yezzey(cloud-storage)"
 
+static bool yezzey_create_requests_offload(List *options) {
+  ListCell *cell;
+  foreach (cell, options) {
+    DefElem *option = (DefElem *)lfirst(cell);
+    if (option->defnamespace == NULL &&
+        pg_strcasecmp(option->defname, "offloaded") == 0) {
+      bool enabled;
+      return option->arg == NULL ||
+             (parse_bool(defGetString(option), &enabled) && enabled);
+    }
+  }
+  return false;
+}
+
 static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
                                        ProcessUtilityContext context,
                                        ParamListInfo params, DestReceiver *dest,
@@ -1220,10 +1235,27 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
   case T_CreateStmt: {
     CreateStmt *stmt = (CreateStmt *)parsetree;
     if (stmt->tablespacename != NULL &&
-        strcmp(stmt->tablespacename, YEZZEYTABLESPACE_NAME) == 0) {
-      /* save range var for latter. */
-      post_alter_offload_rel = stmt->relation;
+        strcmp(stmt->tablespacename, YEZZEYTABLESPACE_NAME) == 0)
+      ereport(ERROR,
+              (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+               errmsg("creating tables in the Yezzey virtual tablespace is no "
+                      "longer supported"),
+               errhint("Use WITH (offloaded=true) for append-only tables.")));
+
+    if (yezzey_create_requests_offload(stmt->options)) {
+      Oid existing = InvalidOid;
+      if (stmt->if_not_exists)
+        RangeVarGetAndCheckCreationNamespace(stmt->relation, NoLock, &existing);
+      if (!OidIsValid(existing))
+        post_alter_offload_rel = stmt->relation;
     }
+  } break;
+  case T_CreateTableAsStmt: {
+    CreateTableAsStmt *stmt = (CreateTableAsStmt *)parsetree;
+    if (yezzey_create_requests_offload(stmt->into->options))
+      ereport(ERROR,
+              (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+               errmsg("offloaded=true is not supported with CREATE TABLE AS")));
   } break;
   case T_AlterTableStmt: {
     AlterTableStmt *stmt = (AlterTableStmt *)parsetree;
