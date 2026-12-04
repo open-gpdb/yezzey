@@ -108,6 +108,18 @@ A message of the form `yezzey: relation virtual size calculated <number>` shows 
 
 The message `yezzey: relation segment reached external storage (blkno=385), up to logical eof 200242112 (seg0 slice1 10.129.0.12:6000 pid=706966)` indicates that the data was successfully uploaded to the S3 bucket, and it also provides the size of the uploaded file, which is 200,242,112 bytes (actually, it's eof).
 
+### Upgrade legacy offloaded tables
+
+Upgrade to Yezzey 1.8.13 during a maintenance window. Stop application access
+while replacing the library and run `ALTER EXTENSION yezzey UPDATE TO '1.8.13';`
+in every database with Yezzey installed before resuming access. The update
+restores the original tablespace and sets `offloaded=true` on the coordinator
+and segments. It preserves relation file numbers and leaves S3 objects in place.
+
+If the update reports a missing origin tablespace or an unsupported legacy
+relation, resolve it using the previous release before retrying. The catalog
+changes and removal of the origin map are transactional.
+
 ### Download data from S3
 
 Invoke one of the following functions:
