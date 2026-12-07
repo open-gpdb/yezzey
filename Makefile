@@ -61,22 +61,21 @@ REGRESS = \
 	  yezzey-alter\
 	  yezzey-alter-toast\
 	  yezzey-vacuum \
+	  yezzey-vacuum-garbage \
 	  yezzey-trunc \
 	  yezzey-expand \
 	  load_offload_load \
 	  yezzey_feat_cbdb \
 	  yezzey-reorg \
 	  yezzey-vac-relation \
+	  yezzey-otm-feat \
+	  yezzey-otm-deletion \
 	  yezzey-vi-eh-unique \
 	  yezzey-stat \
-	  yezzey-create-offloaded \
+	  yezzey-alter-ts \
 	  yezzey-offload-errors
 
-
-# yezzey-vacuum-garbage
-# yezzey-otm-feat
-# yezzey-otm-deletion
-# yezzey-alter-ts
+# yezzey-create-offloaded
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config
