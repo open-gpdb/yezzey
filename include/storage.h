@@ -30,7 +30,6 @@ bool ensureFilepathLocal(const char *filepath);
 int offloadRelationSegmentPath(Relation aorel, std::shared_ptr<IOadv> ioadv,
                                int64 modcount, int64 logicalEof,
                                const std::string &external_storage_path);
-Oid resolveTablespaceOidByName(const std::string &tablespacename);
 #endif
 
 EXTERNC void offloadRelationSegment(Relation aorel, int segno, int64 modcount,

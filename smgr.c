@@ -62,8 +62,7 @@ int loadFileFromExternalStorage(RelFileNode rnode, BackendId backend,
 }
 
 static void yezzeyCheatRelfilenode(RelFileNodeBackend *rnode) {
-  rnode->node.spcNode = runningRewriteSpcOidHint ? runningRewriteSpcOidHint
-                                                 : DEFAULTTABLESPACE_OID;
+  rnode->node.spcNode = DEFAULTTABLESPACE_OID;
 }
 
 static void yezzeyRevertCheatRelfilenode(RelFileNodeBackend *rnode) {

@@ -7,8 +7,6 @@
 #include "yezzey_heap_api.h"
 #include "yezzey_meta.h"
 
-#include "offload_tablespace_map.h"
-
 /*
 
 CREATE TABLE yezzey.offload_metadata(
@@ -214,14 +212,6 @@ bool YezzeySetRelationExpiritySeg(Oid i_reloid, int i_relpolicy,
   return true;
 }
 
-void YezzeyDefineOffloadPolicyPrepare(Oid reloid) {
-  auto aorel = relation_open(reloid, AccessExclusiveLock);
-
-  YezzeyRegisterRelationOriginTablespace(reloid, aorel->rd_node.spcNode);
-
-  relation_close(aorel, NoLock);
-}
-
 /*
  * YezzeyDefineOffloadPolicy:
  * do all the work for relation offloading:
@@ -270,6 +260,11 @@ void YezzeyDefineOffloadPolicy(Oid reloid) {
    * chunks
    */
   auto aorel = relation_open(reloid, AccessExclusiveLock);
+  if (aorel->rd_node.spcNode != DEFAULTTABLESPACE_OID &&
+      aorel->rd_node.spcNode != YEZZEYTABLESPACE_OID)
+    ereport(ERROR,
+            (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+             errmsg("Yezzey offload requires the pg_default tablespace")));
   RelationOpenSmgr(aorel);
   /*
    * @brief do main offload job on segments

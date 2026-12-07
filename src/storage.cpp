@@ -16,7 +16,6 @@
 #include "cdb/cdbvars.h"
 #include "gucs.h"
 #include "io.h"
-#include "offload_tablespace_map.h"
 #include "url.h"
 #include "virtual_index.h"
 #include "yezzey_heap_api.h"
@@ -308,55 +307,12 @@ void offloadRelationSegment(Relation aorel, int segno, int64 modcount,
        coords.blkno, logicalEof);
 }
 
-Oid resolveTablespaceOidByName(const std::string &tablespacename) {
-  Relation rel;
-  SysScanDesc scan;
-  HeapTuple tuple;
-  ScanKeyData entry[1];
-  Oid resOid;
-  /*
-   * Find the target tuple
-   */
-  rel = yezzey_relation_open(TableSpaceRelationId, RowExclusiveLock);
-
-  const auto snap = RegisterSnapshot(GetTransactionSnapshot());
-
-  ScanKeyInit(&entry[0], Anum_pg_tablespace_spcname, BTEqualStrategyNumber,
-              F_NAMEEQ, CStringGetDatum(tablespacename.c_str()));
-  scan = yezzey_systable_beginscan(rel, InvalidOid, false, snap, 1, entry);
-
-  tuple = yezzey_systable_getnext(scan);
-
-  if (!HeapTupleIsValid(tuple)) {
-    ereport(ERROR, (errcode(ERRCODE_UNDEFINED_OBJECT),
-                    errmsg("tablespace \"%s\" does not exist",
-                           tablespacename.c_str())));
-  }
-
-  resOid = HeapTupleGetOid(tuple);
-
-  yezzey_systable_endscan(scan);
-  UnregisterSnapshot(snap);
-  yezzey_relation_close(rel, RowExclusiveLock);
-
-  return resOid;
-}
-
-/*
- * Relations in Yezzey tablespace have YEZZEYTABLESPACE_OID in their relnode.
- * Resolve their original tablespace from the metadata table instead.
- */
-static Oid getRelationOriginTablespaceOid(Relation rel) {
-  return resolveTablespaceOidByName(
-      YezzeyGetRelationOriginTablespace(NULL, NULL, RelationGetRelid(rel)));
-}
-
 static std::shared_ptr<IOadv>
 makeIOadvForOriginRelation(Relation rel, const std::string &nspname,
                            int segno) {
   const auto rnode = rel->rd_node;
-  const auto coords = relnodeCoord(getRelationOriginTablespaceOid(rel),
-                                   rnode.dbNode, rnode.relNode, segno);
+  const auto coords =
+      relnodeCoord(DEFAULTTABLESPACE_OID, rnode.dbNode, rnode.relNode, segno);
 
   return std::make_shared<IOadv>(
       nspname, std::string(RelationGetRelationName(rel)),
