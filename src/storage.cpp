@@ -18,7 +18,6 @@
 #include "io.h"
 #include "url.h"
 #include "virtual_index.h"
-#include "yezzey_heap_api.h"
 #include "yezzey_meta.h"
 #include "yproxy.h"
 
@@ -163,6 +162,7 @@ int offloadRelationSegmentPath(Relation aorel, std::shared_ptr<IOadv> ioadv,
 void loadSegmentFromExternalStorage(Relation rel, const char *nspname,
                                     const char *relname, int segno,
                                     const relnodeCoord &coords,
+                                    RelFileNode local_node,
                                     const char *dest_path) {
   const size_t chunkSize = 1 << 20;
   std::vector<char> buffer(chunkSize);
@@ -185,14 +185,8 @@ void loadSegmentFromExternalStorage(Relation rel, const char *nspname,
   auto iohandler = YIO(ioadv, GpIdentity.segindex);
   size_t position = 0;
 
-  RelFileNode rnode;
-  /* coords does contain origin tablespace */
-  rnode.spcNode = coords.spcNode;
-  rnode.dbNode = rel->rd_node.dbNode;
-  rnode.relNode = rel->rd_node.relNode;
-
   /*WAL-create new segfile */
-  xlog_ao_insert(rnode, segno, 0, NULL, 0);
+  xlog_ao_insert(local_node, segno, 0, NULL, 0);
 
   while (!iohandler.reader_empty()) {
     size_t amount = chunkSize;
@@ -207,7 +201,7 @@ void loadSegmentFromExternalStorage(Relation rel, const char *nspname,
                                "\" while loading from external storage");
     }
 
-    xlog_ao_insert(rnode, segno, position, buffer.data(), amount);
+    xlog_ao_insert(local_node, segno, position, buffer.data(), amount);
     position += amount;
   }
 
@@ -219,22 +213,11 @@ void loadSegmentFromExternalStorage(Relation rel, const char *nspname,
   }
 }
 
-void loadRelationSegment(Relation aorel, Oid loadSpcOid, Oid orig_relnode,
-                         int segno) {
-  const auto rnode = aorel->rd_node;
-
-  const auto coords =
-      relnodeCoord(rnode.spcNode, rnode.dbNode, orig_relnode, segno);
-
-  auto local_rnode = rnode;
-  local_rnode.spcNode = loadSpcOid;
-  char *path = getlocalpath(local_rnode, segno);
-
-  elog(DEBUG2, "yezzey: constructed path %s", path);
-  if (ensureFilepathLocal(path)) {
-    pfree(path);
-    return;
-  }
+void loadRelationSegment(Relation aorel, RelFileNode local_node, int segno) {
+  const auto source_node = aorel->rd_node;
+  const auto coords = relnodeCoord(local_node.spcNode, source_node.dbNode,
+                                   source_node.relNode, segno);
+  char *path = aorelpathbackend(local_node, aorel->rd_backend, segno);
 
   const char *relname = RelationGetRelationName(aorel);
   char *nspname = get_namespace_name(RelationGetNamespace(aorel));
@@ -244,7 +227,7 @@ void loadRelationSegment(Relation aorel, Oid loadSpcOid, Oid orig_relnode,
 
   try {
     loadSegmentFromExternalStorage(aorel, nspname, relname, segno, coords,
-                                   path);
+                                   local_node, path);
   } catch (const std::exception &e) {
     elog(ERROR, "yezzey: failed to load relation segment: %s", e.what());
   } catch (...) {
@@ -312,7 +295,7 @@ makeIOadvForOriginRelation(Relation rel, const std::string &nspname,
                            int segno) {
   const auto rnode = rel->rd_node;
   const auto coords =
-      relnodeCoord(DEFAULTTABLESPACE_OID, rnode.dbNode, rnode.relNode, segno);
+      relnodeCoord(rnode.spcNode, rnode.dbNode, rnode.relNode, segno);
 
   return std::make_shared<IOadv>(
       nspname, std::string(RelationGetRelationName(rel)),
@@ -359,12 +342,6 @@ int statRelationSpaceUsage(Relation aorel, int segno, int64 modcount,
   ReleaseSysCache(tp);
 
   const auto ioadv = makeIOadvForOriginRelation(aorel, nspname, segno);
-  auto local_rnode = rnode;
-  /*
-   * Replace YEZZEYTABLESPACE_OID, if present, with the origin tablespace
-   * that contains the local AO file.
-   */
-  local_rnode.spcNode = ioadv->coords_.spcNode;
   const auto virtual_sz = yezzey_relation_metadata_size(ioadv);
   if (virtual_sz == -1)
     elog(ERROR, "yezzey: failed to stat size of relation %s",
@@ -373,11 +350,11 @@ int statRelationSpaceUsage(Relation aorel, int segno, int64 modcount,
   *external_bytes = virtual_sz;
 
   /* No local storage cache logic for now */
-  char *local_path = getlocalpath(local_rnode, segno);
+  char *local_path = getlocalpath(rnode, segno);
 
   *local_bytes = 0;
 
-  if (rnode.spcNode != YEZZEYTABLESPACE_OID) {
+  if (!RelationIsOffloaded(aorel)) {
 
     const auto f =
         PathNameOpenFile((FileName)local_path, O_RDONLY | PG_BINARY, S_IRUSR);
@@ -415,12 +392,6 @@ int statRelationChunksSpaceUsage(Relation aorel, size_t *local_bytes,
   ReleaseSysCache(tp);
 
   const auto ioadv = makeIOadvForOriginRelation(aorel, nspname, 0);
-  auto local_rnode = rnode;
-  /*
-   * Replace YEZZEYTABLESPACE_OID, if present, with the origin tablespace
-   * that contains the local AO file.
-   */
-  local_rnode.spcNode = ioadv->coords_.spcNode;
 
   auto lister = YProxyLister(ioadv, GpIdentity.segindex);
 
@@ -438,10 +409,10 @@ int statRelationChunksSpaceUsage(Relation aorel, size_t *local_bytes,
   }
 
   /* No local storage cache logic for now */
-  char *local_path = getlocalpath(local_rnode, 0);
+  char *local_path = getlocalpath(rnode, 0);
   *local_bytes = 0;
 
-  if (rnode.spcNode != YEZZEYTABLESPACE_OID) {
+  if (!RelationIsOffloaded(aorel)) {
 
     const auto f =
         PathNameOpenFile((FileName)local_path, O_RDONLY | PG_BINARY, S_IRUSR);

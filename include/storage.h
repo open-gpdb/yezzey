@@ -36,8 +36,8 @@ EXTERNC void offloadRelationSegment(Relation aorel, int segno, int64 modcount,
                                     int64 logicalEof,
                                     const char *external_storage_path);
 
-EXTERNC void loadRelationSegment(Relation aorel, Oid loadSpcOid,
-                                 Oid orig_relnode, int segno);
+EXTERNC void loadRelationSegment(Relation aorel, RelFileNode local_node,
+                                 int segno);
 
 EXTERNC int statRelationSpaceUsage(Relation aorel, int segno, int64 modcount,
                                    int64 logicalEof, size_t *local_bytes,

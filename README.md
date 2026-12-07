@@ -99,7 +99,7 @@ To upload data:
 1. An exclusive lock is taken on the corresponding AO/AOCS object from pg_class (as with DDL operations, such as exchange partition).
 2. The table data files are uploaded to S3 in all segments, one by one.
 3. Files are packed and encrypted with PGP during the download process.
-4. The table's metadata changes the tablespace to Yezzey (a virtual tablespace with oid=8555).
+4. The table keeps its tablespace and gains the `offloaded=true` relation option.
 5. A commit is executed.
 
 Data unloading depends on the size of the table and may take a long time. After unloading, you can continue to modify the data. In this case, new data is appended to S3.
