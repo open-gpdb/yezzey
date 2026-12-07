@@ -3,7 +3,6 @@
 #include "proxy.h"
 
 #include "meta.h"
-#include "offload_tablespace_map.h"
 #include "unordered_map"
 #include "virtual_index.h"
 
@@ -189,8 +188,7 @@ static File yezzey_AORelOpenSegFile_internal(Oid reloid, const char *nspname,
       if (offloaded) {
         yfd.y_vfd = YEZZEY_OFFLOADED_FD;
         if (!RecoveryInProgress()) {
-          auto spcNode = YezzeyGetRelationOriginTablespaceOid(
-              yfd.nspname.c_str(), yfd.relname.c_str(), reloid);
+          Oid spcNode = DEFAULTTABLESPACE_OID;
 
           auto ioadv = std::make_shared<IOadv>(
               yfd.nspname, yfd.relname,

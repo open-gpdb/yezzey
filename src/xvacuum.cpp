@@ -4,7 +4,6 @@
 
 #include "xvacuum.h"
 #include "gucs.h"
-#include "offload_tablespace_map.h"
 #include "pg.h"
 #include "storage.h"
 #include "yezzey_heap_api.h"
@@ -116,12 +115,8 @@ void yezzey_vacuum_garbage_relation_internal(Relation aorel, int segindx,
     auto nsptup = (Form_pg_namespace)GETSTRUCT(tp);
     auto nspname = std::string(NameStr(nsptup->nspname));
 
-    auto spcNode = resolveTablespaceOidByName(
-        YezzeyGetRelationOriginTablespace(NULL, NULL, RelationGetRelid(aorel)));
-
-    relnodeCoord coords{spcNode, rnode.dbNode, rnode.relNode, segindx};
-    relnodeCoord coords_old{DEFAULTTABLESPACE_OID, rnode.dbNode, rnode.relNode,
-                            segindx};
+    relnodeCoord coords{DEFAULTTABLESPACE_OID, rnode.dbNode, rnode.relNode,
+                        segindx};
     ReleaseSysCache(tp);
 
     std::string relname = RelationGetRelationName(aorel);
@@ -134,17 +129,10 @@ void yezzey_vacuum_garbage_relation_internal(Relation aorel, int segindx,
 
     std::string storage_path(
         yezzey_block_db_file_path(nspname, relname, coords, segindx));
-    std::string storage_path_old(
-        yezzey_block_db_file_path(nspname, relname, coords_old, segindx));
     {
       auto deleter = std::make_shared<YProxyDeleter>(ioadv, ssize_t(segindx),
                                                      confirm, crazyDrop);
       deleted |= deleter->deleteChunk(storage_path);
-    }
-    {
-      auto deleter = std::make_shared<YProxyDeleter>(ioadv, ssize_t(segindx),
-                                                     confirm, crazyDrop);
-      deleted |= deleter->deleteChunk(storage_path_old);
     }
     if (!deleted) {
       elog(ERROR, "failed to delete any chunks for relation %s on segindex %d",

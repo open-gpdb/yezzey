@@ -56,7 +56,6 @@
 #include "binary_upgrade.h"
 #include "offload.h"
 #include "offload_policy.h"
-#include "offload_tablespace_map.h"
 #include "storage.h"
 #include "util.h"
 #include "virtual_index.h"
@@ -73,13 +72,9 @@ int multipart_chunksize = 0;
 
 bool use_gpg_crypto = false;
 
-bool use_otm_feature = false;
-
 /* YPROXY */
 
 char *yproxy_socket = NULL;
-
-Oid runningRewriteSpcOidHint = InvalidOid;
 
 PG_MODULE_MAGIC;
 
@@ -115,7 +110,6 @@ PG_FUNCTION_INFO_V1(yezzey_binary_upgrade_1_8_3_to_1_8_4);
 PG_FUNCTION_INFO_V1(yezzey_delete_obsolete);
 PG_FUNCTION_INFO_V1(yezzey_collect_obsolete);
 
-static ExecutorStart_hook_type prev_ExecutorStart_hook = NULL;
 static object_access_hook_type prev_object_access_hook = NULL;
 static ProcessUtility_hook_type prev_ProcessUtility_hook = NULL;
 
@@ -156,7 +150,6 @@ Datum yezzey_define_relation_offload_policy_internal(PG_FUNCTION_ARGS) {
 }
 
 Datum yezzey_define_relation_offload_policy_internal_prepare(PG_FUNCTION_ARGS) {
-  (void)YezzeyDefineOffloadPolicyPrepare(PG_GETARG_OID(0));
   PG_RETURN_VOID();
 }
 
@@ -212,9 +205,7 @@ void yezzey_load_relation_internal(Oid reloid) {
     elog(ERROR, "attempted to load non-offloaded relation");
   }
 
-  Oid loadSpcOid = YezzeyGetRelationOriginTablespaceOid(
-      get_namespace_name(aorel->rd_rel->relnamespace),
-      RelationGetRelationName(aorel), RelationGetRelid(aorel));
+  Oid loadSpcOid = DEFAULTTABLESPACE_OID;
 
   /* Perform actual deletion of yezzey virtual index and metadata changes */
   (void)YezzeyATExecSetTableSpace(aorel, reloid, loadSpcOid);
@@ -1212,8 +1203,6 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
   RangeVar *post_alter_offload_rel;
   ListCell *lcmd;
 
-  newTOASTTableSpace = InvalidOid;
-
   post_alter_offload_rel = NULL;
 
   switch (nodeTag(parsetree)) {
@@ -1238,9 +1227,6 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
                   (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
                    errmsg("altering YEZZEY relation TABLESPACE is forbidden")));
         }
-        newTOASTTableSpace = YezzeyGetRelationOriginTablespaceOid(
-            get_namespace_name(rel->rd_rel->relnamespace),
-            RelationGetRelationName(rel), RelationGetRelid(rel));
       }
     }
 
@@ -1266,8 +1252,6 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
     break;
   }
 
-  runningRewriteSpcOidHint = newTOASTTableSpace;
-
   prev_ProcessUtility_hook(parsetree, queryString, context, params, dest,
                            completionTag);
 
@@ -1276,41 +1260,6 @@ static void yezzey_ProcessUtility_hook(Node *parsetree, const char *queryString,
     Relation rel = relation_openrv(post_alter_offload_rel, NoLock);
     YezzeyDefineOffloadPolicy(RelationGetRelid(rel));
     relation_close(rel, NoLock);
-  }
-
-  /* Reset it */
-  newTOASTTableSpace = InvalidOid;
-  runningRewriteSpcOidHint = InvalidOid;
-}
-
-static void yezzey_ExecuterStartHook(QueryDesc *queryDesc, int eflags) {
-  (void)prev_ExecutorStart_hook(queryDesc, eflags);
-
-  IntoClause *iclause;
-  Oid sourceOid;
-  Oid targOid;
-
-  if (IsA(queryDesc->plannedstmt->planTree, ModifyTable) &&
-      list_length(queryDesc->plannedstmt->relationOids) == 2) {
-
-    targOid = lfirst_oid(queryDesc->plannedstmt->relationOids->head);
-    sourceOid = lfirst_oid(queryDesc->plannedstmt->relationOids->tail);
-
-    YezzeyPreassignOTM(targOid, sourceOid);
-
-  } else if (queryDesc->plannedstmt->intoClause != NULL) {
-    iclause = queryDesc->plannedstmt->intoClause;
-    if (iclause->tableSpaceName &&
-        strcmp(iclause->tableSpaceName, "yezzey(cloud-storage)") == 0) {
-      if (queryDesc->plannedstmt->relationOids->length != 1) {
-        elog(ERROR, "unexpected plan relation size for yezzey alter: %d",
-             queryDesc->plannedstmt->relationOids->length);
-      }
-      sourceOid = lfirst_oid(queryDesc->plannedstmt->relationOids->head);
-      /* so, target relation is yezzey. This should be expand or alter table
-       * reorg; */
-      YezzeyCopyOTM(iclause->rel, sourceOid);
-    }
   }
 }
 
@@ -1336,10 +1285,6 @@ static void yezzey_define_gucs() {
   DefineCustomBoolVariable("yezzey.use_gpg_crypto", "use gpg crypto", NULL,
                            &use_gpg_crypto, true, PGC_SUSET, 0, NULL, NULL,
                            NULL);
-
-  DefineCustomBoolVariable("yezzey.use_otm_feature", "use OTM feature", NULL,
-                           &use_otm_feature, false, PGC_POSTMASTER, 0, NULL,
-                           NULL, NULL);
 
   DefineCustomBoolVariable(
       "yezzey.autooffload", "enable auto-offloading worker", NULL,
@@ -1376,15 +1321,11 @@ void _PG_init(void) {
   /* save old hooks  */
   prev_ProcessUtility_hook =
       ProcessUtility_hook ? ProcessUtility_hook : standard_ProcessUtility;
-  prev_ExecutorStart_hook =
-      ExecutorStart_hook ? ExecutorStart_hook : standard_ExecutorStart;
   prev_object_access_hook = object_access_hook;
 
   /* set drop hook  */
   ProcessUtility_hook = yezzey_ProcessUtility_hook;
   object_access_hook = yezzey_object_access_hook;
-
-  ExecutorStart_hook = yezzey_ExecuterStartHook;
 
   TrackDropObject_hook = yezzey_TrackObjDrop;
 }
