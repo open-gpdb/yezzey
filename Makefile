@@ -73,9 +73,8 @@ REGRESS = \
 	  yezzey-vi-eh-unique \
 	  yezzey-stat \
 	  yezzey-alter-ts \
+	  yezzey-create-offloaded \
 	  yezzey-offload-errors
-
-# yezzey-create-offloaded
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config
