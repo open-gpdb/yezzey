@@ -57,26 +57,25 @@ PGFILEDESC = "yezzey - external storage tables offloading extension"
 REGRESS = \
 	  simple \
 	  versions \
+	  yezzey-upgrade-offload \
 	  drop-column \
 	  yezzey-alter\
 	  yezzey-alter-toast\
 	  yezzey-vacuum \
+	  yezzey-vacuum-garbage \
 	  yezzey-trunc \
 	  yezzey-expand \
 	  load_offload_load \
 	  yezzey_feat_cbdb \
 	  yezzey-reorg \
 	  yezzey-vac-relation \
+	  yezzey-otm-feat \
+	  yezzey-otm-deletion \
 	  yezzey-vi-eh-unique \
 	  yezzey-stat \
+	  yezzey-alter-ts \
 	  yezzey-create-offloaded \
 	  yezzey-offload-errors
-
-
-# yezzey-vacuum-garbage
-# yezzey-otm-feat
-# yezzey-otm-deletion
-# yezzey-alter-ts
 
 ifdef USE_PGXS
 PG_CONFIG = pg_config

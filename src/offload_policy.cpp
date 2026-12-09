@@ -260,11 +260,6 @@ void YezzeyDefineOffloadPolicy(Oid reloid) {
    * chunks
    */
   auto aorel = relation_open(reloid, AccessExclusiveLock);
-  if (aorel->rd_node.spcNode != DEFAULTTABLESPACE_OID &&
-      aorel->rd_node.spcNode != YEZZEYTABLESPACE_OID)
-    ereport(ERROR,
-            (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-             errmsg("Yezzey offload requires the pg_default tablespace")));
   RelationOpenSmgr(aorel);
   /*
    * @brief do main offload job on segments
@@ -283,7 +278,7 @@ void YezzeyDefineOffloadPolicy(Oid reloid) {
   }
 
   /* change relation tablespace */
-  (void)YezzeyATExecSetTableSpace(aorel, reloid, YEZZEYTABLESPACE_OID);
+  (void)YezzeyATExecSetTableSpace(aorel, reloid, InvalidOid, InvalidOid);
 
   /*
    * OK, add the dependency.

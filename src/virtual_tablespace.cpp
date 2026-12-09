@@ -5,93 +5,74 @@
 
 #include "virtual_tablespace.h"
 #include "yezzey_meta.h"
-
-/*
- * Execute ALTER TABLE SET TABLESPACE for cases where there is no tuple
- * rewriting to be done, so we just want to copy the data as fast as possible.
- */
-void YezzeyATExecSetTableSpace(Relation aorel, Oid reloid,
-                               Oid desttablespace_oid) {
-  /*
-   * Need lock here in case we are recursing to toast table or index
-   */
-
-  /*
-   * We cannot support moving mapped relations into different tablespaces.
-   * (In particular this eliminates all shared catalogs.)
-   */
-  if (RelationIsMapped(aorel))
-    ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-                    errmsg("cannot move system relation \"%s\"",
-                           RelationGetRelationName(aorel))));
-
-  /*
-   * Don't allow moving temp tables of other backends ... their local buffer
-   * manager is not going to cope.
-   */
-  if (RELATION_IS_OTHER_TEMP(aorel))
-    ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-                    errmsg("cannot move temporary tables of other sessions")));
-
-  /* We do not take care of TOAST relations here */
-
-  /* Get a modifiable copy of the relation's pg_class row */
+extern "C" {
+#include "access/reloptions.h"
+#include "nodes/makefuncs.h"
+}
+static void setOffloadCatalogState(Oid reloid, bool offloaded,
+                                   Oid desttablespace_oid,
+                                   Oid new_relfilenode) {
   auto pg_class = heap_open(RelationRelationId, RowExclusiveLock);
-
-  auto tuple = SearchSysCacheCopy1(RELOID, ObjectIdGetDatum(reloid));
+  auto tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(reloid));
   if (!HeapTupleIsValid(tuple))
     elog(ERROR, "cache lookup failed for relation %u", reloid);
 
-  auto rd_rel = (Form_pg_class)GETSTRUCT(tuple);
+  bool isnull;
+  Datum options =
+      SysCacheGetAttr(RELOID, tuple, Anum_pg_class_reloptions, &isnull);
+  List *defs = list_make1(makeDefElem(pstrdup("offloaded"), NULL));
+  Datum newOptions = transformRelOptions(isnull ? (Datum)0 : options, defs,
+                                         NULL, NULL, false, !offloaded);
 
-  /*
-   * Since we copy the file directly without looking at the shared buffers,
-   * we'd better first flush out any pages of the source relation that are
-   * in shared buffers.  We assume no new changes will be made while we are
-   * holding exclusive lock on the rel.
-   */
-  FlushRelationBuffers(aorel);
+  Datum values[Natts_pg_class] = {};
+  bool nulls[Natts_pg_class] = {};
+  bool replace[Natts_pg_class] = {};
+  values[Anum_pg_class_reloptions - 1] = newOptions;
+  nulls[Anum_pg_class_reloptions - 1] = newOptions == (Datum)0;
+  replace[Anum_pg_class_reloptions - 1] = true;
 
-  /*
-   * Relfilenodes are not unique in databases across tablespaces, so we need
-   * to allocate a new one in the new tablespace.
-   */
-  /* Open old and new relation */
-  /*
-   * Create and copy all forks of the relation, and schedule unlinking of
-   * old physical files.
-   *
-   * NOTE: any conflict in relfilenode value will be caught in
-   * RelationCreateStorage().
-   */
-  /* data already copied */
-  /*
-   * Append-only tables now include init forks for unlogged tables, so we copy
-   * over all forks. AO tables, so far, do not have visimap or fsm forks.
-   */
-
-  /* drop old relation, and close new one */
-  if (desttablespace_oid == YEZZEYTABLESPACE_OID)
-    RelationDropStorage(aorel);
-
-  /* update the pg_class row */
-  if (desttablespace_oid != YEZZEYTABLESPACE_OID) {
-    rd_rel->relfilenode = GetNewRelFileNode(desttablespace_oid, NULL,
-                                            aorel->rd_rel->relpersistence);
+  if (OidIsValid(new_relfilenode)) {
+    values[Anum_pg_class_relfilenode - 1] = ObjectIdGetDatum(new_relfilenode);
+    replace[Anum_pg_class_relfilenode - 1] = true;
+  }
+  if (OidIsValid(desttablespace_oid)) {
+    Oid catalogTablespace = desttablespace_oid == MyDatabaseTableSpace
+                                ? InvalidOid
+                                : desttablespace_oid;
+    values[Anum_pg_class_reltablespace - 1] =
+        ObjectIdGetDatum(catalogTablespace);
+    replace[Anum_pg_class_reltablespace - 1] = true;
   }
 
-  rd_rel->reltablespace = desttablespace_oid;
-
-  simple_heap_update(pg_class, &tuple->t_self, tuple);
-  CatalogUpdateIndexes(pg_class, tuple);
-
-  InvokeObjectPostAlterHook(RelationRelationId, RelationGetRelid(aorel), 0);
-
-  heap_freetuple(tuple);
+  HeapTuple newtuple = heap_modify_tuple(tuple, RelationGetDescr(pg_class),
+                                         values, nulls, replace);
+  simple_heap_update(pg_class, &newtuple->t_self, newtuple);
+  CatalogUpdateIndexes(pg_class, newtuple);
+  InvokeObjectPostAlterHook(RelationRelationId, reloid, 0);
+  heap_freetuple(newtuple);
+  ReleaseSysCache(tuple);
 
   heap_close(pg_class, RowExclusiveLock);
 
-  /* Make sure the reltablespace change is visible */
+  /* Make the new reloptions and relfilenode visible to the caller. */
   CommandCounterIncrement();
-  /* Clean up */
+}
+
+void YezzeyATExecSetTableSpace(Relation aorel, Oid reloid,
+                               Oid desttablespace_oid, Oid new_relfilenode) {
+  if (RelationIsMapped(aorel))
+    ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+                    errmsg("cannot change storage for a mapped relation")));
+  if (RELATION_IS_OTHER_TEMP(aorel))
+    ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+                    errmsg("cannot change storage for another session's "
+                           "temporary relation")));
+
+  const bool offloading = !OidIsValid(new_relfilenode);
+  if (offloading) {
+    FlushRelationBuffers(aorel);
+    RelationDropStorage(aorel);
+  }
+  setOffloadCatalogState(reloid, offloading, desttablespace_oid,
+                         new_relfilenode);
 }
