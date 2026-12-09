@@ -57,6 +57,7 @@ PGFILEDESC = "yezzey - external storage tables offloading extension"
 REGRESS = \
 	  simple \
 	  versions \
+	  yezzey-upgrade-offload \
 	  drop-column \
 	  yezzey-alter\
 	  yezzey-alter-toast\
